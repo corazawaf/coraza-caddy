@@ -325,29 +325,152 @@ func TestProvision(t *testing.T) {
 		require.Error(t, m.Provision(newCtx(t)))
 	})
 
-	// The pool key tests cover which changes give a new key. This one checks
-	// what the key is for: the pool hands out the same WAF while the included
-	// file is unchanged and a new one after it changed.
-	t.Run("included file changes", func(t *testing.T) {
-		ruleFile := filepath.Join(t.TempDir(), "rules.conf")
-		require.NoError(t, os.WriteFile(ruleFile, []byte("SecRuleEngine On\n"), 0644))
-		directives := "Include " + ruleFile
+	// The cases below provision a config while another one still holds the
+	// pooled WAF, as during a reload. The tracker tests cover how a change is
+	// detected, these cover which files of a config are tracked and what the
+	// pool does with the result.
+	reloads := []struct {
+		name    string
+		files   map[string]string
+		module  func(dir string) *corazaModule
+		changed map[string]string
+	}{
+		{
+			name:  "included file",
+			files: map[string]string{"rules.conf": "SecRuleEngine On\n"},
+			module: func(dir string) *corazaModule {
+				return &corazaModule{Directives: "Include " + filepath.Join(dir, "rules.conf")}
+			},
+			changed: map[string]string{"rules.conf": "SecRuleEngine DetectionOnly\n"},
+		},
+		{
+			name: "nested included file",
+			files: map[string]string{
+				"main.conf":  "Include rules.conf\n",
+				"rules.conf": "SecRuleEngine On\n",
+			},
+			module: func(dir string) *corazaModule {
+				return &corazaModule{Directives: "Include " + filepath.Join(dir, "main.conf")}
+			},
+			changed: map[string]string{"rules.conf": "SecRuleEngine DetectionOnly\n"},
+		},
+		{
+			name: "data file of an operator",
+			files: map[string]string{
+				"rules.conf": `SecRule ARGS "@pmFromFile words.data" "id:1,phase:1,deny"` + "\n",
+				"words.data": "foo\n",
+			},
+			module: func(dir string) *corazaModule {
+				return &corazaModule{Directives: "Include " + filepath.Join(dir, "rules.conf")}
+			},
+			changed: map[string]string{"words.data": "bar\n"},
+		},
+		{
+			name:  "file added to a glob",
+			files: map[string]string{"a.conf": "SecRuleEngine On\n"},
+			module: func(dir string) *corazaModule {
+				return &corazaModule{Directives: "Include " + filepath.Join(dir, "*.conf")}
+			},
+			changed: map[string]string{"b.conf": "SecRequestBodyAccess On\n"},
+		},
+		{
+			name:  "file added to a glob of the include field",
+			files: map[string]string{"a.conf": "SecRuleEngine On\n"},
+			module: func(dir string) *corazaModule {
+				return &corazaModule{Include: []string{filepath.Join(dir, "*.conf")}}
+			},
+			changed: map[string]string{"b.conf": "SecRequestBodyAccess On\n"},
+		},
+	}
+	for _, tc := range reloads {
+		t.Run("reload after a change: "+tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tc.files {
+				writeFile(t, filepath.Join(dir, name), content)
+			}
+			provision := func() *corazaModule {
+				m := tc.module(dir)
+				require.NoError(t, m.Provision(newCtx(t)))
+				t.Cleanup(func() { require.NoError(t, m.Cleanup()) })
+				return m
+			}
 
-		provision := func() *corazaModule {
-			m := &corazaModule{Directives: directives}
-			require.NoError(t, m.Provision(newCtx(t)))
-			t.Cleanup(func() { require.NoError(t, m.Cleanup()) })
-			return m
+			first := provision()
+			same := provision()
+			require.True(t, first.waf == same.waf, "unchanged files must reuse the pooled WAF")
+
+			for name, content := range tc.changed {
+				writeFile(t, filepath.Join(dir, name), content)
+			}
+			changed := provision()
+			require.False(t, first.waf == changed.waf, "a changed file must build a new WAF")
+			require.NotNil(t, first.waf, "the old config keeps its WAF")
+
+			again := provision()
+			require.True(t, changed.waf == again.waf, "the new WAF must be pooled")
+		})
+	}
+
+	t.Run("reload with a broken included file", func(t *testing.T) {
+		ruleFile := filepath.Join(t.TempDir(), "rules.conf")
+		writeFile(t, ruleFile, "SecRuleEngine On\n")
+		provision := func() (*corazaModule, error) {
+			m := &corazaModule{Directives: "Include " + ruleFile}
+			err := m.Provision(newCtx(t))
+			if err == nil {
+				t.Cleanup(func() { require.NoError(t, m.Cleanup()) })
+			}
+			return m, err
 		}
 
-		// the first module stays provisioned, like the old config during a reload
-		first := provision()
-		same := provision()
-		require.True(t, first.waf == same.waf, "unchanged files must reuse the pooled WAF")
+		first, err := provision()
+		require.NoError(t, err)
 
-		require.NoError(t, os.WriteFile(ruleFile, []byte("SecRuleEngine DetectionOnly\n"), 0644))
-		changed := provision()
-		require.False(t, first.waf == changed.waf, "a changed file must build a new WAF")
+		// the pooled WAF is no longer handed out, so the reload fails
+		writeFile(t, ruleFile, "SecInvalidDirective foo\n")
+		_, err = provision()
+		require.Error(t, err)
+		require.NotNil(t, first.waf, "the running config keeps its WAF")
+
+		// with the old content back, the WAF of the running config fits again
+		writeFile(t, ruleFile, "SecRuleEngine On\n")
+		restored, err := provision()
+		require.NoError(t, err)
+		require.True(t, first.waf == restored.waf)
+	})
+
+	t.Run("generation is forgotten with its WAF", func(t *testing.T) {
+		ruleFile := filepath.Join(t.TempDir(), "rules.conf")
+		writeFile(t, ruleFile, "SecRuleEngine On\n")
+		generation := func(configKey string) (uint64, bool) {
+			wafGenerations.Lock()
+			defer wafGenerations.Unlock()
+			g, ok := wafGenerations.byConfig[configKey]
+			return g, ok
+		}
+
+		first := &corazaModule{Directives: "Include " + ruleFile}
+		require.NoError(t, first.Provision(newCtx(t)))
+		configKey := first.poolKey
+
+		writeFile(t, ruleFile, "SecRuleEngine DetectionOnly\n")
+		second := &corazaModule{Directives: "Include " + ruleFile}
+		require.NoError(t, second.Provision(newCtx(t)))
+		require.NotEqual(t, configKey, second.poolKey)
+		g, ok := generation(configKey)
+		require.True(t, ok)
+		require.Equal(t, uint64(1), g)
+
+		// the old config goes first, as after a reload
+		require.NoError(t, first.Cleanup())
+		_, ok = generation(configKey)
+		require.True(t, ok, "the newest WAF is still in use")
+
+		require.NoError(t, second.Cleanup())
+		_, ok = generation(configKey)
+		require.False(t, ok)
+		_, exists := wafPool.References(second.poolKey)
+		require.False(t, exists)
 	})
 }
 
