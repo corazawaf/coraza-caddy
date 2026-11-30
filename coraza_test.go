@@ -324,6 +324,185 @@ func TestProvision(t *testing.T) {
 		m := &corazaModule{Directives: "SecInvalidDirective foo"}
 		require.Error(t, m.Provision(newCtx(t)))
 	})
+
+	// The cases below provision a config while another one still holds the
+	// pooled WAF, as during a reload. The tracker tests cover how a change is
+	// detected, these cover which files of a config are tracked and what the
+	// pool does with the result.
+	reloads := []struct {
+		name    string
+		files   map[string]string
+		module  func(dir string) *corazaModule
+		changed map[string]string
+		// blockedIP is a client address only the WAF built after the change blocks
+		blockedIP string
+	}{
+		{
+			name:  "included file",
+			files: map[string]string{"rules.conf": "SecRuleEngine On\n"},
+			module: func(dir string) *corazaModule {
+				return &corazaModule{Directives: "Include " + filepath.Join(dir, "rules.conf")}
+			},
+			changed: map[string]string{"rules.conf": "SecRuleEngine DetectionOnly\n"},
+		},
+		{
+			name: "nested included file",
+			files: map[string]string{
+				"main.conf":  "Include rules.conf\n",
+				"rules.conf": "SecRuleEngine On\n",
+			},
+			module: func(dir string) *corazaModule {
+				return &corazaModule{Directives: "Include " + filepath.Join(dir, "main.conf")}
+			},
+			changed: map[string]string{"rules.conf": "SecRuleEngine DetectionOnly\n"},
+		},
+		{
+			name: "data file of an operator",
+			files: map[string]string{
+				"rules.conf": "SecRuleEngine On\n" +
+					`SecRule REMOTE_ADDR "@ipMatchFromFile ips.data" "id:1,phase:1,deny"` + "\n",
+				"ips.data": "192.0.2.1\n",
+			},
+			module: func(dir string) *corazaModule {
+				return &corazaModule{Directives: "Include " + filepath.Join(dir, "rules.conf")}
+			},
+			changed:   map[string]string{"ips.data": "192.0.2.2\n"},
+			blockedIP: "192.0.2.2",
+		},
+		{
+			name:  "file added to a glob",
+			files: map[string]string{"a.conf": "SecRuleEngine On\n"},
+			module: func(dir string) *corazaModule {
+				return &corazaModule{Directives: "Include " + filepath.Join(dir, "*.conf")}
+			},
+			changed: map[string]string{"b.conf": "SecRequestBodyAccess On\n"},
+		},
+		{
+			name:  "file added to a glob with load_owasp_crs",
+			files: map[string]string{"a.conf": "SecRuleEngine On\n"},
+			module: func(dir string) *corazaModule {
+				return &corazaModule{LoadOWASPCRS: true, Directives: "Include " + filepath.Join(dir, "*.conf")}
+			},
+			changed: map[string]string{"b.conf": "SecRequestBodyAccess On\n"},
+		},
+		{
+			name:  "file added to a glob of the include field",
+			files: map[string]string{"a.conf": "SecRuleEngine On\n"},
+			module: func(dir string) *corazaModule {
+				return &corazaModule{Include: []string{filepath.Join(dir, "*.conf")}}
+			},
+			changed: map[string]string{"b.conf": "SecRequestBodyAccess On\n"},
+		},
+	}
+	for _, tc := range reloads {
+		t.Run("reload after a change: "+tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tc.files {
+				writeFile(t, filepath.Join(dir, name), content)
+			}
+			provision := func() *corazaModule {
+				m := tc.module(dir)
+				require.NoError(t, m.Provision(newCtx(t)))
+				t.Cleanup(func() { require.NoError(t, m.Cleanup()) })
+				return m
+			}
+
+			first := provision()
+			same := provision()
+			require.True(t, first.waf == same.waf, "unchanged files must reuse the pooled WAF")
+
+			for name, content := range tc.changed {
+				writeFile(t, filepath.Join(dir, name), content)
+			}
+			holders, _ := wafPool.References(first.poolKey)
+			changed := provision()
+			require.False(t, first.waf == changed.waf, "a changed file must build a new WAF")
+			stillHeld, exists := wafPool.References(first.poolKey)
+			require.True(t, exists, "the old config keeps its WAF")
+			require.Equal(t, holders, stillHeld)
+			if tc.blockedIP != "" {
+				require.False(t, blocksClient(first.waf, tc.blockedIP), "the old WAF keeps the old data")
+				require.True(t, blocksClient(changed.waf, tc.blockedIP), "the new WAF uses the new data")
+			}
+
+			again := provision()
+			require.True(t, changed.waf == again.waf, "the new WAF must be pooled")
+		})
+	}
+
+	t.Run("reload with a broken included file", func(t *testing.T) {
+		ruleFile := filepath.Join(t.TempDir(), "rules.conf")
+		writeFile(t, ruleFile, "SecRuleEngine On\n")
+		provision := func() (*corazaModule, error) {
+			m := &corazaModule{Directives: "Include " + ruleFile}
+			err := m.Provision(newCtx(t))
+			if err == nil {
+				t.Cleanup(func() { require.NoError(t, m.Cleanup()) })
+			}
+			return m, err
+		}
+
+		first, err := provision()
+		require.NoError(t, err)
+
+		// the pooled WAF is no longer handed out, so the reload fails
+		writeFile(t, ruleFile, "SecInvalidDirective foo\n")
+		holders, _ := wafPool.References(first.poolKey)
+		_, err = provision()
+		require.ErrorContains(t, err, "after a file changed")
+		stillHeld, exists := wafPool.References(first.poolKey)
+		require.True(t, exists, "the running config keeps its WAF")
+		require.Equal(t, holders, stillHeld)
+
+		// with the old content back, the WAF of the running config fits again
+		writeFile(t, ruleFile, "SecRuleEngine On\n")
+		restored, err := provision()
+		require.NoError(t, err)
+		require.True(t, first.waf == restored.waf)
+	})
+
+	t.Run("generation is forgotten with its WAF", func(t *testing.T) {
+		ruleFile := filepath.Join(t.TempDir(), "rules.conf")
+		writeFile(t, ruleFile, "SecRuleEngine On\n")
+		generation := func(configKey string) (uint64, bool) {
+			wafGenerations.Lock()
+			defer wafGenerations.Unlock()
+			g, ok := wafGenerations.byConfig[configKey]
+			return g, ok
+		}
+
+		first := &corazaModule{Directives: "Include " + ruleFile}
+		require.NoError(t, first.Provision(newCtx(t)))
+		configKey := first.poolKey
+
+		writeFile(t, ruleFile, "SecRuleEngine DetectionOnly\n")
+		second := &corazaModule{Directives: "Include " + ruleFile}
+		require.NoError(t, second.Provision(newCtx(t)))
+		require.NotEqual(t, configKey, second.poolKey)
+		g, ok := generation(configKey)
+		require.True(t, ok)
+		require.Equal(t, uint64(1), g)
+
+		// the old config goes first, as after a reload
+		require.NoError(t, first.Cleanup())
+		_, ok = generation(configKey)
+		require.True(t, ok, "the newest WAF is still in use")
+
+		require.NoError(t, second.Cleanup())
+		_, ok = generation(configKey)
+		require.False(t, ok)
+		_, exists := wafPool.References(second.poolKey)
+		require.False(t, exists)
+	})
+}
+
+// blocksClient reports whether waf interrupts a request from the given address.
+func blocksClient(waf corazaWAF.WAF, ip string) bool {
+	tx := waf.NewTransaction()
+	defer tx.Close()
+	tx.ProcessConnection(ip, 12345, "192.0.2.100", 80)
+	tx.ProcessURI("/", "GET", "HTTP/1.1")
+	return tx.ProcessRequestHeaders() != nil
 }
 
 func TestCleanup(t *testing.T) {
