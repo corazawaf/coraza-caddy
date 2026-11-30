@@ -4,13 +4,12 @@
 package coraza
 
 import (
-	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/caddyserver/caddy/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,23 +27,25 @@ func TestIncludeArgs(t *testing.T) {
 		INCLUDE   /etc/coraza/rules/*.conf
 		SecRule ARGS "@contains include" "id:1,phase:1,pass"
 		Include
+		Include \
+			/etc/coraza/continued.conf
+		SecRule ARGS "@rx x" \
+			"id:2,phase:1,pass"
+		SecDataset names ` + "`" + `
+			Include /inside/a/dataset.conf
+		` + "`" + `
+		Include /etc/coraza/last.conf
 	`)
 	require.Equal(t, []string{
 		"/etc/coraza/rules.conf",
 		"/etc/coraza/quoted file.conf",
 		"/etc/coraza/rules/*.conf",
+		"/etc/coraza/continued.conf",
+		"/etc/coraza/last.conf",
 	}, got)
 }
 
 func TestPoolKeyTracksIncludedFiles(t *testing.T) {
-	t.Run("unchanged files keep the key", func(t *testing.T) {
-		rules := filepath.Join(t.TempDir(), "rules.conf")
-		writeRuleFile(t, rules, "SecRuleEngine On\n")
-
-		m := &corazaModule{Directives: "Include " + rules}
-		require.Equal(t, m.computePoolKey(), m.computePoolKey())
-	})
-
 	t.Run("changed content", func(t *testing.T) {
 		rules := filepath.Join(t.TempDir(), "rules.conf")
 		writeRuleFile(t, rules, "SecRuleEngine On\n")
@@ -85,6 +86,17 @@ func TestPoolKeyTracksIncludedFiles(t *testing.T) {
 		require.NotEqual(t, before, m.computePoolKey())
 	})
 
+	t.Run("include continued on the next line", func(t *testing.T) {
+		rules := filepath.Join(t.TempDir(), "rules.conf")
+		writeRuleFile(t, rules, "SecRuleEngine On\n")
+
+		m := &corazaModule{Directives: "Include \\\n" + rules}
+		before := m.computePoolKey()
+
+		writeRuleFile(t, rules, "SecRuleEngine DetectionOnly\n")
+		require.NotEqual(t, before, m.computePoolKey())
+	})
+
 	t.Run("file added to a glob", func(t *testing.T) {
 		dir := t.TempDir()
 		writeRuleFile(t, filepath.Join(dir, "a.conf"), "SecRuleEngine On\n")
@@ -93,6 +105,20 @@ func TestPoolKeyTracksIncludedFiles(t *testing.T) {
 		before := m.computePoolKey()
 
 		writeRuleFile(t, filepath.Join(dir, "b.conf"), "SecRequestBodyAccess On\n")
+		require.NotEqual(t, before, m.computePoolKey())
+	})
+
+	t.Run("every file of a large glob", func(t *testing.T) {
+		dir := t.TempDir()
+		for i := range maxIncludeDirectives + 20 {
+			writeRuleFile(t, filepath.Join(dir, fmt.Sprintf("%03d.conf", i)), "SecRuleEngine On\n")
+		}
+		last := filepath.Join(dir, fmt.Sprintf("%03d.conf", maxIncludeDirectives+19))
+
+		m := &corazaModule{Directives: "Include " + filepath.Join(dir, "*.conf")}
+		before := m.computePoolKey()
+
+		writeRuleFile(t, last, "SecRuleEngine DetectionOnly\n")
 		require.NotEqual(t, before, m.computePoolKey())
 	})
 
@@ -107,48 +133,52 @@ func TestPoolKeyTracksIncludedFiles(t *testing.T) {
 		require.NotEqual(t, before, m.computePoolKey())
 	})
 
-	t.Run("missing and embedded files are stable", func(t *testing.T) {
+	t.Run("missing file is tracked by name until it exists", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "missing.conf")
+
+		// the embedded file is never on disk, so only its name is hashed
 		m := &corazaModule{
-			Directives:   "Include @coraza.conf-recommended\nInclude " + filepath.Join(t.TempDir(), "missing.conf"),
+			Directives:   "Include @coraza.conf-recommended\nInclude " + missing,
 			LoadOWASPCRS: true,
 		}
-		require.Equal(t, m.computePoolKey(), m.computePoolKey())
+		before := m.computePoolKey()
+		require.Equal(t, before, m.computePoolKey())
+
+		writeRuleFile(t, missing, "SecRuleEngine On\n")
+		require.NotEqual(t, before, m.computePoolKey())
 	})
 
-	t.Run("a file that includes itself", func(t *testing.T) {
-		loop := filepath.Join(t.TempDir(), "loop.conf")
-		writeRuleFile(t, loop, "Include "+loop+"\n")
+	t.Run("a file that includes itself is followed once", func(t *testing.T) {
+		dir := t.TempDir()
+		loop := filepath.Join(dir, "loop.conf")
+		other := filepath.Join(dir, "other.conf")
+		writeRuleFile(t, loop, "Include "+loop+"\nInclude other.conf\n")
+		writeRuleFile(t, other, "SecRuleEngine On\n")
 
 		m := &corazaModule{Directives: "Include " + loop}
-		require.Equal(t, m.computePoolKey(), m.computePoolKey())
+		before := m.computePoolKey()
+
+		// the walk ends, and still reaches the file listed after the loop
+		writeRuleFile(t, other, "SecRuleEngine DetectionOnly\n")
+		require.NotEqual(t, before, m.computePoolKey())
 	})
 }
 
-func TestProvisionRebuildsWhenIncludedFileChanges(t *testing.T) {
-	newCtx := func(t *testing.T) caddy.Context {
-		t.Helper()
-		ctx, cancel := caddy.NewContext(caddy.Context{Context: context.Background()})
-		t.Cleanup(cancel)
-		return ctx
-	}
+func TestIncludeScansStayBounded(t *testing.T) {
 	rules := filepath.Join(t.TempDir(), "rules.conf")
-	writeRuleFile(t, rules, "SecRuleEngine On\n")
-	directives := "Include " + rules
+	writeRuleFile(t, rules, "Include other.conf\n")
 
-	// the first module stays provisioned, like the old config during a reload
-	first := &corazaModule{Directives: directives}
-	require.NoError(t, first.Provision(newCtx(t)))
-	t.Cleanup(func() { _ = first.Cleanup() })
+	includeScans.Lock()
+	clear(includeScans.byPath)
+	for i := range maxIncludeScans {
+		includeScans.byPath[fmt.Sprintf("old-%d.conf", i)] = scannedInclude{}
+	}
+	includeScans.Unlock()
 
-	same := &corazaModule{Directives: directives}
-	require.NoError(t, same.Provision(newCtx(t)))
-	t.Cleanup(func() { _ = same.Cleanup() })
-	require.True(t, first.waf == same.waf, "unchanged files must reuse the pooled WAF")
+	require.Equal(t, []string{"other.conf"}, nestedIncludes(rules, 19, 1))
 
-	writeRuleFile(t, rules, "SecRuleEngine DetectionOnly\n")
-
-	changed := &corazaModule{Directives: directives}
-	require.NoError(t, changed.Provision(newCtx(t)))
-	t.Cleanup(func() { _ = changed.Cleanup() })
-	require.False(t, first.waf == changed.waf, "a changed file must build a new WAF")
+	includeScans.Lock()
+	defer includeScans.Unlock()
+	require.Len(t, includeScans.byPath, 1)
+	require.Contains(t, includeScans.byPath, rules)
 }

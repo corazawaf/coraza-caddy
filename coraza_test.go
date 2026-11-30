@@ -324,6 +324,31 @@ func TestProvision(t *testing.T) {
 		m := &corazaModule{Directives: "SecInvalidDirective foo"}
 		require.Error(t, m.Provision(newCtx(t)))
 	})
+
+	// The pool key tests cover which changes give a new key. This one checks
+	// what the key is for: the pool hands out the same WAF while the included
+	// file is unchanged and a new one after it changed.
+	t.Run("included file changes", func(t *testing.T) {
+		ruleFile := filepath.Join(t.TempDir(), "rules.conf")
+		require.NoError(t, os.WriteFile(ruleFile, []byte("SecRuleEngine On\n"), 0644))
+		directives := "Include " + ruleFile
+
+		provision := func() *corazaModule {
+			m := &corazaModule{Directives: directives}
+			require.NoError(t, m.Provision(newCtx(t)))
+			t.Cleanup(func() { require.NoError(t, m.Cleanup()) })
+			return m
+		}
+
+		// the first module stays provisioned, like the old config during a reload
+		first := provision()
+		same := provision()
+		require.True(t, first.waf == same.waf, "unchanged files must reuse the pooled WAF")
+
+		require.NoError(t, os.WriteFile(ruleFile, []byte("SecRuleEngine DetectionOnly\n"), 0644))
+		changed := provision()
+		require.False(t, first.waf == changed.waf, "a changed file must build a new WAF")
+	})
 }
 
 func TestCleanup(t *testing.T) {
