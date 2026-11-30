@@ -334,6 +334,8 @@ func TestProvision(t *testing.T) {
 		files   map[string]string
 		module  func(dir string) *corazaModule
 		changed map[string]string
+		// blockedIP is a client address only the WAF built after the change blocks
+		blockedIP string
 	}{
 		{
 			name:  "included file",
@@ -357,19 +359,29 @@ func TestProvision(t *testing.T) {
 		{
 			name: "data file of an operator",
 			files: map[string]string{
-				"rules.conf": `SecRule ARGS "@pmFromFile words.data" "id:1,phase:1,deny"` + "\n",
-				"words.data": "foo\n",
+				"rules.conf": "SecRuleEngine On\n" +
+					`SecRule REMOTE_ADDR "@ipMatchFromFile ips.data" "id:1,phase:1,deny"` + "\n",
+				"ips.data": "192.0.2.1\n",
 			},
 			module: func(dir string) *corazaModule {
 				return &corazaModule{Directives: "Include " + filepath.Join(dir, "rules.conf")}
 			},
-			changed: map[string]string{"words.data": "bar\n"},
+			changed:   map[string]string{"ips.data": "192.0.2.2\n"},
+			blockedIP: "192.0.2.2",
 		},
 		{
 			name:  "file added to a glob",
 			files: map[string]string{"a.conf": "SecRuleEngine On\n"},
 			module: func(dir string) *corazaModule {
 				return &corazaModule{Directives: "Include " + filepath.Join(dir, "*.conf")}
+			},
+			changed: map[string]string{"b.conf": "SecRequestBodyAccess On\n"},
+		},
+		{
+			name:  "file added to a glob with load_owasp_crs",
+			files: map[string]string{"a.conf": "SecRuleEngine On\n"},
+			module: func(dir string) *corazaModule {
+				return &corazaModule{LoadOWASPCRS: true, Directives: "Include " + filepath.Join(dir, "*.conf")}
 			},
 			changed: map[string]string{"b.conf": "SecRequestBodyAccess On\n"},
 		},
@@ -402,9 +414,16 @@ func TestProvision(t *testing.T) {
 			for name, content := range tc.changed {
 				writeFile(t, filepath.Join(dir, name), content)
 			}
+			holders, _ := wafPool.References(first.poolKey)
 			changed := provision()
 			require.False(t, first.waf == changed.waf, "a changed file must build a new WAF")
-			require.NotNil(t, first.waf, "the old config keeps its WAF")
+			stillHeld, exists := wafPool.References(first.poolKey)
+			require.True(t, exists, "the old config keeps its WAF")
+			require.Equal(t, holders, stillHeld)
+			if tc.blockedIP != "" {
+				require.False(t, blocksClient(first.waf, tc.blockedIP), "the old WAF keeps the old data")
+				require.True(t, blocksClient(changed.waf, tc.blockedIP), "the new WAF uses the new data")
+			}
 
 			again := provision()
 			require.True(t, changed.waf == again.waf, "the new WAF must be pooled")
@@ -428,9 +447,12 @@ func TestProvision(t *testing.T) {
 
 		// the pooled WAF is no longer handed out, so the reload fails
 		writeFile(t, ruleFile, "SecInvalidDirective foo\n")
+		holders, _ := wafPool.References(first.poolKey)
 		_, err = provision()
-		require.Error(t, err)
-		require.NotNil(t, first.waf, "the running config keeps its WAF")
+		require.ErrorContains(t, err, "after a file changed")
+		stillHeld, exists := wafPool.References(first.poolKey)
+		require.True(t, exists, "the running config keeps its WAF")
+		require.Equal(t, holders, stillHeld)
 
 		// with the old content back, the WAF of the running config fits again
 		writeFile(t, ruleFile, "SecRuleEngine On\n")
@@ -472,6 +494,15 @@ func TestProvision(t *testing.T) {
 		_, exists := wafPool.References(second.poolKey)
 		require.False(t, exists)
 	})
+}
+
+// blocksClient reports whether waf interrupts a request from the given address.
+func blocksClient(waf corazaWAF.WAF, ip string) bool {
+	tx := waf.NewTransaction()
+	defer tx.Close()
+	tx.ProcessConnection(ip, 12345, "192.0.2.100", 80)
+	tx.ProcessURI("/", "GET", "HTTP/1.1")
+	return tx.ProcessRequestHeaders() != nil
 }
 
 func TestCleanup(t *testing.T) {

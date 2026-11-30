@@ -116,6 +116,8 @@ func (m *corazaModule) Provision(ctx caddy.Context) error {
 	generation := wafGenerations.byConfig[configKey]
 	wafGenerations.Unlock()
 
+	// rebuilding is set once a pooled WAF was found to be built from other files
+	rebuilding := false
 	for ; ; generation++ {
 		poolKey := wafPoolKey(configKey, generation)
 
@@ -127,6 +129,9 @@ func (m *corazaModule) Provision(ctx caddy.Context) error {
 			return &pooledWAF{waf: waf, files: files, configKey: configKey, generation: generation}, nil
 		})
 		if err != nil {
+			if rebuilding {
+				return fmt.Errorf("building a new WAF after a file changed: %w", err)
+			}
 			return err
 		}
 		pooled := val.(*pooledWAF)
@@ -135,9 +140,10 @@ func (m *corazaModule) Provision(ctx caddy.Context) error {
 			// The WAF was built from other file contents. It stays with the
 			// configs that still use it, this one moves to the next generation.
 			if _, err := wafPool.Delete(poolKey); err != nil {
-				return err
+				return fmt.Errorf("releasing the WAF built from changed files: %w", err)
 			}
 			m.logger.Info("a file of the pooled WAF changed, not reusing it")
+			rebuilding = true
 			continue
 		}
 
