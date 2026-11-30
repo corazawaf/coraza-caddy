@@ -138,8 +138,9 @@ func (m *corazaModule) buildWAF() (coraza.WAF, error) {
 }
 
 // computePoolKey returns a deterministic key derived from the configuration
-// fields that affect WAF construction. Two modules with identical configs
-// will produce the same key, enabling WAF reuse across reloads.
+// fields that affect WAF construction and from the files they include. Two
+// modules with identical configs will produce the same key, enabling WAF reuse
+// across reloads, until one of the included files changes.
 func (m *corazaModule) computePoolKey() string {
 	h := sha256.New()
 	h.Write([]byte(m.Directives))
@@ -156,6 +157,8 @@ func (m *corazaModule) computePoolKey() string {
 	if m.LoadOWASPCRS {
 		h.Write([]byte("crs"))
 	}
+	h.Write([]byte{0})
+	fingerprintIncludes(h, m.Directives, m.Include)
 	return fmt.Sprintf("coraza-waf-%x", h.Sum(nil))
 }
 

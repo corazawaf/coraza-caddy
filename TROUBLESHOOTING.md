@@ -18,6 +18,10 @@ In this scenario, modifying lines in `/path/to/config.conf` will not alter the C
 \
 A configuration reload can be enforced by utilizing `caddy reload --force` or, in case you are using APIs, by specifying the `Cache-Control: must-revalidate` header. This forces the reload process regardless of whether any modifications were made. Further details can be found in the official Caddy documentation [here](https://caddyserver.com/docs/api#post-load).
 
+On a forced reload the module compiles a new WAF when a file loaded through `Include` changed, including files that those files include. It compares the path, size and modification time of each file. A WAF whose files are unchanged is reused from the pool.
+
+Files that are not loaded through `Include`, such as `@pmFromFile` data files, are not tracked. After changing only such a file, change one of the rule files as well (updating its modification time is enough) or restart Caddy.
+
 ### Memory growth during HTTP/2 HPACK bomb tests
 `coraza-caddy` receives requests only after Caddy has parsed HTTP headers. This means HPACK decompression behavior and memory usage limits are handled at the Caddy HTTP server layer, not inside the Coraza middleware.
 
