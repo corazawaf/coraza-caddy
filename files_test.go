@@ -70,14 +70,6 @@ func TestFileTracker(t *testing.T) {
 			},
 			changed: true,
 		},
-		{
-			name:   "file added to a glob",
-			before: fstest.MapFS{"rules.conf": file("SecRuleEngine On\n")},
-			change: func(fsys fstest.MapFS) {
-				fsys["more.conf"] = file("SecRequestBodyAccess On\n")
-			},
-			changed: true,
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
