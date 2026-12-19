@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.7.1](https://github.com/corazawaf/coraza-caddy/compare/v2.7.0...v2.7.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** update all non-major dependencies in .github/workflows/release-please.yml ([#380](https://github.com/corazawaf/coraza-caddy/issues/380)) ([180b7ad](https://github.com/corazawaf/coraza-caddy/commit/180b7ad252db65ac39e351ebfdd9c8e07f363f3d))
+* **deps:** update corazawaf packages to v3.8.2 in go.mod ([#382](https://github.com/corazawaf/coraza-caddy/issues/382)) ([7cf3566](https://github.com/corazawaf/coraza-caddy/commit/7cf35660de710a92045d0abd875fd878003be819))
+
 ## [2.7.0](https://github.com/corazawaf/coraza-caddy/compare/v2.6.2...v2.7.0) (2026-12-11)
 
 
