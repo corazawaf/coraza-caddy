@@ -119,8 +119,8 @@ github.com/corazawaf/coraza-coreruleset/coraza/v3 v3.9.0 h1:yGpX5EEON6yDjdUDdwgC
 github.com/corazawaf/coraza-coreruleset/coraza/v3 v3.9.0/go.mod h1:NJ9zTdyOf9Cfmlerw1IGz4fiigwrrxuHMepWruwUKd0=
 github.com/corazawaf/coraza-coreruleset/crs/tests/v4 v4.30.0 h1:ZX0xWXpQgRXV/4sdfw21mOZBmmzQSb1+JiR51YOLv8I=
 github.com/corazawaf/coraza-coreruleset/crs/tests/v4 v4.30.0/go.mod h1:yf3Gc7mGKBR1wchr4EXZHG10En6WQ4W4MJCg3ix91wQ=
-github.com/corazawaf/coraza-coreruleset/crs/v4 v4.31.0 h1:aDNFD6+n84a7TdFF8yfWD8IUr9BsNC485130Mif9r78=
-github.com/corazawaf/coraza-coreruleset/crs/v4 v4.31.0/go.mod h1:1yaQUjecpEJ/cWXhJaFto+vRuezJCCfVxGQlaQxAGt0=
+github.com/corazawaf/coraza-coreruleset/crs/v4 v4.32.0 h1:hxnv05PJiIuix+tIMvFNyyP7+u3EmCkWTCLEEvzdwdw=
+github.com/corazawaf/coraza-coreruleset/crs/v4 v4.32.0/go.mod h1:1yaQUjecpEJ/cWXhJaFto+vRuezJCCfVxGQlaQxAGt0=
 github.com/corazawaf/coraza/v3 v3.9.0 h1:sIWqjwdm2WIAOa/+dODN4NpbgFri6phjbVeVARfnStc=
 github.com/corazawaf/coraza/v3 v3.9.0/go.mod h1:O0G3SXrCP+EC9/qOg/w6zckbC8wqQV9V1BjwzLl6DoY=
 github.com/corazawaf/libinjection-go v0.3.7 h1:gkHsTmd9vRP4xdUGe9gL//1ETQ0rU2DclU3l0it0muc=

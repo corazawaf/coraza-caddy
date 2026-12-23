@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/caddyserver/caddy/v2 v2.11.9
 	github.com/corazawaf/coraza-coreruleset/coraza/v3 v3.9.0
-	github.com/corazawaf/coraza-coreruleset/crs/v4 v4.31.0
+	github.com/corazawaf/coraza-coreruleset/crs/v4 v4.32.0
 	github.com/corazawaf/coraza/v3 v3.9.0
 	github.com/jcchavezs/mergefs v0.1.1
 	github.com/magefile/mage v1.17.2
