@@ -18,6 +18,17 @@ In this scenario, modifying lines in `/path/to/config.conf` will not alter the C
 \
 A configuration reload can be enforced by utilizing `caddy reload --force` or, in case you are using APIs, by specifying the `Cache-Control: must-revalidate` header. This forces the reload process regardless of whether any modifications were made. Further details can be found in the official Caddy documentation [here](https://caddyserver.com/docs/api#post-load).
 
+Whenever Caddy loads a configuration, the module checks the files the WAF was built from: every file loaded through `Include`, including the ones those files include, and the data files of operators such as `@pmFromFile`. It compares their content and, for patterns like `rules/*.conf`, the list of matching files. A WAF whose files are unchanged is reused, otherwise a new one is built.
+
+Two things follow from that:
+
+- When only such a file changed, the Caddy configuration is still identical and Caddy skips the reload, so `caddy reload --force` is needed as described above.
+- A reload for an unrelated change, a new site for example, also builds a new WAF when one of the files changed in the meantime. If a rule file is invalid at that moment, the reload fails and Caddy keeps running the previous configuration.
+
+One exception with Coraza v3.8.1 and older: Coraza caches the matcher of `@pmFromFile` under the file name for as long as a WAF that uses the file exists. A new WAF is built after such a list changed, but it gets the cached matcher, so the new list is only used after Caddy restarts. Later Coraza versions cache it by the content of the list.
+
+Files that are embedded in the binary, such as `@coraza.conf-recommended` and `@owasp_crs/*.conf`, only change with a new build.
+
 ### Memory growth during HTTP/2 HPACK bomb tests
 `coraza-caddy` receives requests only after Caddy has parsed HTTP headers. This means HPACK decompression behavior and memory usage limits are handled at the Caddy HTTP server layer, not inside the Coraza middleware.
 
