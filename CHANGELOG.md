@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.7.2](https://github.com/corazawaf/coraza-caddy/compare/v2.7.1...v2.7.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** update corazawaf packages to v3.9.0 in go.mod ([#383](https://github.com/corazawaf/coraza-caddy/issues/383)) ([66d437b](https://github.com/corazawaf/coraza-caddy/commit/66d437b762c0d4d03539965a201745bd575b0d54))
+* **deps:** update module github.com/corazawaf/coraza-coreruleset/crs/v4 to v4.32.0 in go.mod ([#385](https://github.com/corazawaf/coraza-caddy/issues/385)) ([044e606](https://github.com/corazawaf/coraza-caddy/commit/044e6062dc2747fe3a01091ec2cb88e42e10d7c7))
+
 ## [2.7.1](https://github.com/corazawaf/coraza-caddy/compare/v2.7.0...v2.7.1) (2026-12-19)
 
 
