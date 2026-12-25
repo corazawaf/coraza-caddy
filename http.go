@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/corazawaf/coraza/v3/types"
 )
@@ -21,7 +23,12 @@ func processRequest(tx types.Transaction, req *http.Request) (*types.Interruptio
 	var in *types.Interruption
 	// There is no socket access in the request object, so we neither know the server client nor port.
 	tx.ProcessConnection(client, cport, "", 0)
-	tx.ProcessURI(req.URL.String(), req.Method, req.Proto)
+	uri := requestURI(req.URL)
+	if req.Method == http.MethodConnect && (req.URL.Host != "" || req.URL.User != nil) {
+		// Go reads non-slash CONNECT targets as "http://" + target, so URL.String() adds a "//" prefix.
+		uri = strings.TrimPrefix(uri, "//")
+	}
+	tx.ProcessURI(uri, req.Method, req.Proto)
 	for k, vr := range req.Header {
 		for _, v := range vr {
 			tx.AddRequestHeader(k, v)
@@ -106,4 +113,42 @@ func parseServerName(host string) string {
 	}
 	// anyways serverName is returned
 	return serverName
+}
+
+// requestURI returns the target for tx.ProcessURI, which parses it again, so it
+// must lead back to the path the handler gets in u, which u.String() may not.
+// It is the URL as String() writes it, but with the path as received (RawPath)
+// when it is a valid encoding of Path, so client escapes are not rewritten.
+func requestURI(u *url.URL) string {
+	if u.OmitHost && strings.HasPrefix(u.EscapedPath(), "//") {
+		// Without an authority a leading "//" would make the first segment a host.
+		withHost := *u
+		withHost.OmitHost = false
+		u = &withHost
+	}
+	if u.Opaque != "" || u.RawPath == "" || u.RawPath == u.EscapedPath() || unescapedPath(u.RawPath) != u.Path {
+		return u.String()
+	}
+	c := *u
+	c.RawPath = ""
+	c.Path = ""
+	// Keep '#' escaped because tx.ProcessURI strips raw fragments.
+	rest := strings.ReplaceAll(u.RawPath, "#", "%23")
+	if c.Scheme != "" && c.Host == "" && c.User == nil && strings.HasPrefix(rest, "//") {
+		// url.URL.String omits the empty authority "//" when Path is empty.
+		rest = "//" + rest
+	}
+	s := c.String()
+	if i := strings.IndexByte(s, '?'); i != -1 {
+		return s[:i] + rest + s[i:]
+	}
+	return s + rest
+}
+
+func unescapedPath(raw string) string {
+	p, err := url.PathUnescape(raw)
+	if err != nil {
+		return ""
+	}
+	return p
 }
