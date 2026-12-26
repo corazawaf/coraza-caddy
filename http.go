@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 
+	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 	"github.com/corazawaf/coraza/v3/types"
 )
 
@@ -18,9 +19,11 @@ func processRequest(tx types.Transaction, req *http.Request) (*types.Interruptio
 
 	client, cport := getClientAddress(req)
 
+	realhost := extractRealHostname(req)
+
 	var in *types.Interruption
 	// There is no socket access in the request object, so we neither know the server client nor port.
-	tx.ProcessConnection(client, cport, "", 0)
+	tx.ProcessConnection(client, cport, realhost, 0)
 	tx.ProcessURI(req.URL.String(), req.Method, req.Proto)
 	for k, vr := range req.Header {
 		for _, v := range vr {
@@ -30,10 +33,10 @@ func processRequest(tx types.Transaction, req *http.Request) (*types.Interruptio
 
 	// Host will always be removed from req.Headers() and promoted to the
 	// Request.Host field, so we manually add it
-	if req.Host != "" {
-		tx.AddRequestHeader("Host", req.Host)
+	if realhost != "" {
+		tx.AddRequestHeader("Host", realhost)
 		// This connector relies on the host header (now host field) to populate ServerName
-		tx.SetServerName(parseServerName(req.Host))
+		tx.SetServerName(parseServerName(realhost))
 	}
 
 	// Transfer-Encoding header is removed by go/http
@@ -106,4 +109,16 @@ func parseServerName(host string) string {
 	}
 	// anyways serverName is returned
 	return serverName
+}
+
+// extractRealHostname returns the hostname the client requested. X-Forwarded-Host
+// is honored only from a trusted proxy (caddyhttp.TrustedProxyVarKey), the same
+// gate reverse_proxy uses in addForwardedHeaders; otherwise req.Host is used.
+func extractRealHostname(req *http.Request) string {
+	if trusted, ok := caddyhttp.GetVar(req.Context(), caddyhttp.TrustedProxyVarKey).(bool); ok && trusted {
+		if xfh := req.Header.Get("X-Forwarded-Host"); xfh != "" {
+			return xfh
+		}
+	}
+	return req.Host
 }
