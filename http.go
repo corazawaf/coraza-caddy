@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 
+	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 	"github.com/corazawaf/coraza/v3/types"
 )
 
@@ -110,16 +111,14 @@ func parseServerName(host string) string {
 	return serverName
 }
 
-// Extracts the real host name from the HTTP request,
-func extractRealHostname(req *http.Request) (string) {
-
-	// Get the host name, from the default Host request header
-	hostname := req.Host
-
-	// If X-Forwarded-Host exists I overwrite the Host
-	if xfh := req.Header.Get("X-Forwarded-Host"); xfh != "" {
-		hostname = xfh
+// extractRealHostname returns the hostname the client requested. X-Forwarded-Host
+// is honored only from a trusted proxy (caddyhttp.TrustedProxyVarKey), the same
+// gate reverse_proxy uses in addForwardedHeaders; otherwise req.Host is used.
+func extractRealHostname(req *http.Request) string {
+	if trusted, ok := caddyhttp.GetVar(req.Context(), caddyhttp.TrustedProxyVarKey).(bool); ok && trusted {
+		if xfh := req.Header.Get("X-Forwarded-Host"); xfh != "" {
+			return xfh
+		}
 	}
-
-	return hostname
+	return req.Host
 }
